@@ -1,0 +1,73 @@
+name: Build role APK
+# Started by the website (Admin > Developers > Create APK with roles). Builds one APK and sends it back.
+on:
+  workflow_dispatch:
+    inputs:
+      build_id: {description: 'Build id from the website', required: true, type: string}
+      role: {description: 'Role code', required: true, type: string}
+      package: {description: 'Package name', required: true, type: string}
+      app_name: {description: 'App name', required: true, type: string}
+      start_path: {description: 'Start page', required: true, type: string}
+      version_code: {description: 'Version code', required: true, type: string}
+      version_name: {description: 'Version name', required: true, type: string}
+
+concurrency:
+  group: role-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Inputs go through env, never straight into the shell script text.
+      ROLE: ${{ inputs.role }}
+      PACKAGE: ${{ inputs.package }}
+      APP_NAME: ${{ inputs.app_name }}
+      START_PATH: ${{ inputs.start_path }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      VERSION_NAME: ${{ inputs.version_name }}
+      BUILD_ID: ${{ inputs.build_id }}
+      CALLBACK_URL: ${{ vars.BJ_CALLBACK_URL }}
+      CALLBACK_SECRET: ${{ secrets.BJ_CALLBACK_SECRET }}
+      BASE_URL: ${{ vars.BJ_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tell the website the build started
+        working-directory: android
+        run: bash report-build.sh building
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Write the release keystore from secrets
+        working-directory: android
+        env:
+          KEYSTORE_B64: ${{ secrets.BJ_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.BJ_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BJ_KEY_ALIAS }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > bulaoji-release.jks
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\n' "$STORE_PASSWORD" "$STORE_PASSWORD" "$KEY_ALIAS" > keystore.properties
+          chmod 600 bulaoji-release.jks keystore.properties
+
+      - name: Build the role APK
+        working-directory: android
+        run: bash build-role.sh
+
+      - name: Send the APK to the website
+        if: success()
+        working-directory: android
+        run: bash report-build.sh done "out/BulaoJi-role-${ROLE}-${VERSION_CODE}.apk"
+
+      - name: Report a failed build
+        if: failure()
+        working-directory: android
+        run: bash report-build.sh failed "Build failed. See the GitHub Actions log."
+
+      - name: Remove the keystore
+        if: always()
+        working-directory: android
+        run: rm -f bulaoji-release.jks keystore.properties
